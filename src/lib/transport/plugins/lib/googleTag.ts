@@ -1,27 +1,21 @@
 const GOOGLE_TAG_SCRIPT_URL = "https://www.googletagmanager.com/gtag/js";
 
-// Returns the URL to load gtag.js from.
+// Returns the URL to load gtag.js from, with the tag ID in the "id" query param.
 // With Google tag gateway for advertisers, the tag is served from a path on the
-// site's own domain (e.g. "/metrics") that the customer's CDN proxies to Google.
-// The proxy already knows which tag it serves, so the URL carries no tag ID.
+// site's own domain (e.g. "/metrics/?id=G-XXX") that the customer's CDN proxies to Google.
 // Docs: https://developers.google.com/tag-platform/tag-manager/gateway/setup-guide
 export function googleTagScriptURL(opts: {
   tagID: string;
   gatewayPath?: string;
   dataLayerName?: string;
 }): string {
-  const gatewayURL = toGatewayURL(opts.gatewayPath);
-  const query = new URLSearchParams();
-  if (!gatewayURL) {
-    query.set("id", opts.tagID);
-  }
+  const query = new URLSearchParams({ id: opts.tagID });
   if (opts.dataLayerName) {
     query.set("l", opts.dataLayerName);
   }
 
-  const queryString = query.toString();
-  const baseURL = gatewayURL || GOOGLE_TAG_SCRIPT_URL;
-  return queryString ? `${baseURL}?${queryString}` : baseURL;
+  const baseURL = toGatewayURL(opts.gatewayPath) || GOOGLE_TAG_SCRIPT_URL;
+  return `${baseURL}?${query.toString()}`;
 }
 
 // Turns a gateway path like "metrics", "/metrics" or "/metrics/" into "/metrics/".

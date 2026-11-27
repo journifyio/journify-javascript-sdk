@@ -17,10 +17,10 @@ describe("googleTagScriptURL", () => {
   });
 
   it.each(["/metrics", "/metrics/", "metrics", " /metrics// "])(
-    "should load from the gateway path %p without the tag ID",
+    "should load from the gateway path %p with the tag ID",
     (gatewayPath) => {
       expect(googleTagScriptURL({ tagID: "AW-123", gatewayPath })).toEqual(
-        "/metrics/"
+        "/metrics/?id=AW-123"
       );
     }
   );
@@ -28,7 +28,7 @@ describe("googleTagScriptURL", () => {
   it("should keep nested gateway paths", () => {
     expect(
       googleTagScriptURL({ tagID: "AW-123", gatewayPath: "/a/b" })
-    ).toEqual("/a/b/");
+    ).toEqual("/a/b/?id=AW-123");
   });
 
   it("should add the data layer name when loading from the gateway path", () => {
@@ -38,7 +38,7 @@ describe("googleTagScriptURL", () => {
         gatewayPath: "/metrics",
         dataLayerName: "JDataLayer",
       })
-    ).toEqual("/metrics/?l=JDataLayer");
+    ).toEqual("/metrics/?id=G-123&l=JDataLayer");
   });
 
   it("should keep an absolute gateway URL", () => {
@@ -47,6 +47,6 @@ describe("googleTagScriptURL", () => {
         tagID: "G-123",
         gatewayPath: "https://example.com/metrics/",
       })
-    ).toEqual("https://example.com/metrics/");
+    ).toEqual("https://example.com/metrics/?id=G-123");
   });
 });

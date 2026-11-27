@@ -230,12 +230,14 @@ describe("Google Ads Gtag", () => {
 
       new GoogleAdsGtag(newGatewayDependencies(browser, gtagId));
 
-      expect(scriptAlreadyInPage).toHaveBeenCalledWith("/metrics/");
+      expect(scriptAlreadyInPage).toHaveBeenCalledWith(
+        `/metrics/?id=${gtagId}`
+      );
       expect(scriptAlreadyInPage).toHaveBeenCalledWith(
         `https://www.googletagmanager.com/gtag/js?id=${gtagId}`
       );
       expect(injectScriptFunc).toHaveBeenCalledTimes(1);
-      expect(injectScriptFunc).toHaveBeenCalledWith("/metrics/", {
+      expect(injectScriptFunc).toHaveBeenCalledWith(`/metrics/?id=${gtagId}`, {
         async: true,
       });
     });

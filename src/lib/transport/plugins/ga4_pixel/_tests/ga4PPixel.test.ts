@@ -102,7 +102,7 @@ describe("GA4 Pixel", () => {
     [
       "the gateway path when tag_gateway_path is set",
       [{ key: "tag_gateway_path", value: "/metrics" }],
-      "/metrics/?l=JDataLayer",
+      "/metrics/?id=G-XXXXXXXXXX&l=JDataLayer",
     ],
   ])("should load the GA4 script from %s", (_, extraSettings, expectedURL) => {
     const injectScriptFn = jest.fn();
