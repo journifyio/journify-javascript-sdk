@@ -42,14 +42,16 @@ export function toMinorUnits(value: unknown, currency: unknown): unknown {
   }
 
   const rounded = roundDecimalToScale(amount, precision);
+  const maxSafeInteger = String(Number.MAX_SAFE_INTEGER);
   if (
-    rounded > BigInt(Number.MAX_SAFE_INTEGER) ||
-    rounded < BigInt(Number.MIN_SAFE_INTEGER)
+    rounded.length > maxSafeInteger.length ||
+    (rounded.length === maxSafeInteger.length && rounded > maxSafeInteger)
   ) {
     return value;
   }
 
-  return Number(rounded);
+  const minorUnits = Number(rounded);
+  return amount.negative && minorUnits !== 0 ? -minorUnits : minorUnits;
 }
 
 function getCurrencyPrecision(currency: unknown): number | null {
@@ -103,19 +105,33 @@ function parseDecimal(
 function roundDecimalToScale(
   amount: { negative: boolean; intPart: string; fracPart: string },
   scale: number
-): bigint {
+): string {
   const paddedFraction = amount.fracPart.padEnd(scale, "0");
   const keptFraction = paddedFraction.slice(0, scale);
   const remainder = amount.fracPart.slice(scale);
-  const shiftedValue = BigInt(`${amount.intPart}${keptFraction}` || "0");
-  const rounded = shouldRoundUp(shiftedValue, remainder)
-    ? shiftedValue + BigInt(1)
+  // Keep the magnitude as decimal digits until rounding and the safe-integer
+  // check are complete. This also works in browsers without BigInt support.
+  const shiftedValue =
+    `${amount.intPart}${keptFraction}`.replace(/^0+/, "") || "0";
+  return shouldRoundUp(shiftedValue, remainder)
+    ? incrementDecimal(shiftedValue)
     : shiftedValue;
-
-  return amount.negative ? -rounded : rounded;
 }
 
-function shouldRoundUp(shiftedValue: bigint, remainder: string): boolean {
+function incrementDecimal(value: string): string {
+  const digits = value.split("");
+  for (let i = digits.length - 1; i >= 0; i--) {
+    if (digits[i] !== "9") {
+      digits[i] = String(Number(digits[i]) + 1);
+      return digits.join("");
+    }
+    digits[i] = "0";
+  }
+
+  return `1${digits.join("")}`;
+}
+
+function shouldRoundUp(shiftedValue: string, remainder: string): boolean {
   if (!remainder || /^0*$/.test(remainder)) {
     return false;
   }
@@ -133,5 +149,5 @@ function shouldRoundUp(shiftedValue: bigint, remainder: string): boolean {
     return true;
   }
 
-  return shiftedValue % BigInt(2) !== BigInt(0);
+  return Number(shiftedValue[shiftedValue.length - 1]) % 2 !== 0;
 }
