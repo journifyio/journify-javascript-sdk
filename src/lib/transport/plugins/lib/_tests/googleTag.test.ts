@@ -1,4 +1,27 @@
-import { googleTagScriptURL } from "../googleTag";
+import { googleTagScriptURL, pushToJournifyDataLayer } from "../googleTag";
+
+describe("pushToJournifyDataLayer", () => {
+  it("should push gtag commands as arguments objects to JDataLayer only", () => {
+    const localWindow = {} as Window;
+
+    pushToJournifyDataLayer(localWindow, "config", "AW-123");
+    pushToJournifyDataLayer(localWindow, "event", "conversion", {
+      send_to: "AW-123/label",
+    });
+
+    expect(localWindow.JDataLayer).toHaveLength(2);
+    expect(Object.prototype.toString.call(localWindow.JDataLayer[0])).toBe(
+      "[object Arguments]"
+    );
+    expect(Array.from(localWindow.JDataLayer[0])).toEqual(["config", "AW-123"]);
+    expect(Array.from(localWindow.JDataLayer[1])).toEqual([
+      "event",
+      "conversion",
+      { send_to: "AW-123/label" },
+    ]);
+    expect(localWindow).not.toHaveProperty("dataLayer");
+  });
+});
 
 describe("googleTagScriptURL", () => {
   it.each([undefined, "", "   ", "/", "//"])(

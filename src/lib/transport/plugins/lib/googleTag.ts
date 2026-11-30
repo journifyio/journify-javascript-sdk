@@ -1,4 +1,33 @@
+/* eslint-disable  @typescript-eslint/no-explicit-any */
+declare global {
+  interface Window {
+    JDataLayer?: any[];
+  }
+}
+
 const GOOGLE_TAG_SCRIPT_URL = "https://www.googletagmanager.com/gtag/js";
+
+// Journify's own data layer, so the Google tags it loads don't share window.dataLayer
+// with the site's own Google tags.
+// Docs: https://developers.google.com/tag-platform/tag-manager/datalayer#rename_the_data_layer
+export const JOURNIFY_DATA_LAYER = "JDataLayer";
+
+// Pushes a gtag command, e.g. ("config", "AW-123"), to Journify's data layer.
+export function pushToJournifyDataLayer(
+  localWindow: Window,
+  ...command: any[]
+): void {
+  localWindow.JDataLayer = localWindow.JDataLayer || [];
+  // eslint-disable-next-line prefer-spread
+  localWindow.JDataLayer.push(toArguments.apply(null, command));
+}
+
+// gtag.js only processes commands pushed as an `arguments` object, the way
+// Google's gtag() function pushes them.
+function toArguments(): IArguments {
+  // eslint-disable-next-line prefer-rest-params
+  return arguments;
+}
 
 // Returns the URL to load gtag.js from, with the tag ID in the "id" query param.
 // With Google tag gateway for advertisers, the tag is served from a path on the

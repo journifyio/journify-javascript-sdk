@@ -9,12 +9,6 @@ import { Sync, Plugin, PluginDependencies, Logger } from "../plugin";
 import { hashPII } from "../lib/hashPII";
 import { googleTagScriptURL } from "../lib/googleTag";
 
-declare global {
-  interface Window {
-    JDataLayer?: any[];
-  }
-}
-
 export class GA4Pixel implements Plugin {
   public readonly name = "ga4_pixel";
   private browser: Browser;
