@@ -5,17 +5,15 @@ import { Browser } from "../../browser";
 import { EventMapper } from "../lib/eventMapping";
 import { FieldsMapper } from "../lib/fieldMapping";
 import { toSettingsObject } from "../lib/settings";
+import {
+  googleTagScriptURL,
+  JOURNIFY_DATA_LAYER,
+  pushToJournifyDataLayer,
+} from "../lib/googleTag";
 import { getStoredIdentify } from "../lib/identify";
 import { JournifyEvent, JournifyEventType } from "../../../domain/event";
 import { toLowerCase, trim } from "../lib/tranformations";
 import { Context } from "../../context";
-
-declare global {
-  interface Window {
-    gtag?: (...args: any[]) => void;
-    dataLayer?: any[];
-  }
-}
 
 export class GoogleAdsGtag implements Plugin {
   public readonly name: string = "google_ads_gtag";
@@ -147,15 +145,14 @@ export class GoogleAdsGtag implements Plugin {
     this.initTag(event);
   }
 
+  // Loads gtag.js on Journify's own data layer, so the site's own Google tags,
+  // which read window.dataLayer, don't pick up Journify's commands.
   private loadGtagScript() {
-    const localWindow = this.browser.window();
-    localWindow.dataLayer = localWindow.dataLayer || [];
-    localWindow.gtag = function () {
-      /* eslint-disable prefer-rest-params */
-      localWindow.dataLayer.push(arguments);
-    };
-
-    const scriptURL = `https://www.googletagmanager.com/gtag/js?id=${this.settings.google_ads_gtag_id}`;
+    const scriptURL = googleTagScriptURL({
+      tagID: this.settings.google_ads_gtag_id,
+      gatewayPath: this.settings.tag_gateway_path,
+      dataLayerName: JOURNIFY_DATA_LAYER,
+    });
     if (!this.browser.scriptAlreadyInPage(scriptURL)) {
       this.browser.injectScript(scriptURL, { async: true });
     }
@@ -187,13 +184,13 @@ export class GoogleAdsGtag implements Plugin {
   private gtag(...args: any[]) {
     if (this.testingMode) {
       this.logger.log(
-        "Will call window.gtag with the following params in order:",
+        `Will push the following gtag command to ${JOURNIFY_DATA_LAYER}:`,
         args
       );
       return;
     }
 
-    this.browser.window().gtag(...args);
+    pushToJournifyDataLayer(this.browser.window(), ...args);
   }
 
   // remove the fields that should only be sent on gtag("set") call from properties
