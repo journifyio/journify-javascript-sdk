@@ -7,7 +7,7 @@ import { Browser } from "../../browser";
 import { toSettingsObject } from "../lib/settings";
 import { User } from "../../../domain/user";
 import { getStoredIdentify } from "../lib/identify";
-import { JournifyEvent, JournifyEventType } from "../../../domain/event";
+import { JournifyEvent, MappedEvent } from "../../../domain/event";
 import { toMinorUnits } from "./utils";
 
 declare global {
@@ -16,47 +16,69 @@ declare global {
   }
 }
 
-const STANDARD_EVENTS = new Set<string>([
-  "page_viewed",
-  "contents_viewed",
-  "items_added",
-  "checkout_started",
-  "order_created",
-  "lead_created",
-  "registration_completed",
-  "appointment_scheduled",
-  "subscription_created",
-  "trial_started",
+const EVENT_TYPES = new Map<string, string>([
+  ["page_viewed", "contents"],
+  ["contents_viewed", "contents"],
+  ["items_added", "contents"],
+  ["checkout_started", "contents"],
+  ["order_created", "contents"],
+  ["lead_created", "customer_action"],
+  ["registration_completed", "customer_action"],
+  ["appointment_scheduled", "customer_action"],
+  ["subscription_created", "plan_enrollment"],
+  ["trial_started", "plan_enrollment"],
+  ["custom", "custom"],
 ]);
-
-const EVENT_TYPE_MAP: Record<string, string> = {
-  page_viewed: "contents",
-  contents_viewed: "contents",
-  items_added: "contents",
-  checkout_started: "contents",
-  order_created: "contents",
-  lead_created: "customer_action",
-  registration_completed: "customer_action",
-  appointment_scheduled: "customer_action",
-  subscription_created: "plan_enrollment",
-  trial_started: "plan_enrollment",
-};
 
 const OPENAI_SCRIPT_URL = "https://bzrcdn.openai.com/sdk/oaiq.min.js";
 
+const EVENT_FIELDS: Record<string, string[]> = {
+  contents: ["type", "amount", "currency", "contents"],
+  customer_action: ["type", "amount", "currency"],
+  plan_enrollment: ["type", "plan_id", "amount", "currency", "contents"],
+  custom: ["type", "plan_id", "amount", "currency", "contents"],
+};
+const CONTENT_FIELDS = [
+  "id",
+  "name",
+  "content_type",
+  "quantity",
+  "amount",
+  "currency",
+];
+const OPTION_FIELDS = ["event_id", "custom_event_name", "opt_out"];
+
+type UserData = Record<string, string>;
+
+const HASHED_FIELDS = [
+  "email_sha256",
+  "phone_number_sha256",
+  "external_id_sha256",
+  "first_name_sha256",
+  "last_name_sha256",
+];
+const USER_FIELDS = [
+  ...HASHED_FIELDS,
+  "country",
+  "city",
+  "region",
+  "postal_code",
+];
+
 export class OpenAIPixel implements Plugin {
   public readonly name = "openai_pixel";
-  private settings: Record<string, string> = {};
   private readonly browser: Browser;
   private readonly user: User;
   private readonly fieldMapperFactory: FieldsMapperFactory;
   private readonly eventMapperFactory: EventMapperFactory;
   private readonly testingMode: boolean;
   private readonly logger: Logger;
+  private settings: Record<string, string>;
   private fieldsMapper!: FieldsMapper;
   private eventMapper!: EventMapper;
   private consentGranted = true;
   private pixelInitialized = false;
+  private readonly omittedFields = new Set<string>();
 
   public constructor(deps: PluginDependencies) {
     this.browser = deps.browser;
@@ -68,41 +90,35 @@ export class OpenAIPixel implements Plugin {
     this.init(deps.sync);
   }
 
-  track(ctx: Context): Context {
+  track(ctx: Context): Promise<Context> | Context {
     return this.trackPixelEvent(ctx);
   }
 
-  page(ctx: Context): Context {
+  page(ctx: Context): Promise<Context> | Context {
     return this.trackPixelEvent(ctx);
   }
 
-  group(ctx: Context): Context {
+  group(ctx: Context): Promise<Context> | Context {
     return this.trackPixelEvent(ctx);
   }
 
-  identify(ctx: Context): Context {
-    const newEvent = ctx.getEvent();
-    const storedEvent = getStoredIdentify(this.user);
+  identify(ctx: Context): Promise<Context> | Context {
+    if (!this.consentGranted) {
+      return ctx;
+    }
 
-    const event = {
-      type: JournifyEventType.IDENTIFY,
-      userId: newEvent.userId || storedEvent.userId,
-      anonymousId: newEvent.anonymousId || storedEvent.anonymousId,
-      traits: {
-        ...(storedEvent.traits || {}),
-        ...(newEvent.traits || {}),
-      },
-    };
-
-    this.initPixel(event);
-    return this.trackPixelEvent(ctx);
+    const event = ctx.getEvent();
+    const properties = this.fieldsMapper.mapEvent(event);
+    const userUpdate = this.updatePixelUser(event, properties);
+    const conversions = this.eventMapper.applyEventMapping(event);
+    return this.measureMappedEvents(ctx, conversions, properties, userUpdate);
   }
 
-  updateSettings(sync: Sync) {
+  updateSettings(sync: Sync): void {
     this.init(sync);
   }
 
-  private trackPixelEvent(ctx: Context): Context {
+  private trackPixelEvent(ctx: Context): Promise<Context> | Context {
     if (!this.consentGranted) {
       return ctx;
     }
@@ -114,55 +130,96 @@ export class OpenAIPixel implements Plugin {
     }
 
     const mappedProperties = this.fieldsMapper.mapEvent(event);
-    const eventId = mappedProperties.event_id;
-    const customEventName = mappedProperties.custom_event_name;
-    const optOut = mappedProperties.opt_out;
-    delete mappedProperties.event_id;
-    delete mappedProperties.custom_event_name;
-    delete mappedProperties.opt_out;
+    const userUpdate = this.updatePixelUser(event, mappedProperties);
+    return this.measureMappedEvents(
+      ctx,
+      mappedEvents,
+      mappedProperties,
+      userUpdate
+    );
+  }
 
-    for (const mappedEvent of mappedEvents) {
-      const eventName = mappedEvent.pixelEventName || event.event || "";
-      const eventProperties = { ...mappedProperties };
+  private updatePixelUser(
+    event: JournifyEvent,
+    mappedProperties: Record<string, unknown>
+  ): void | Promise<void> {
+    const traits = {
+      ...(getStoredIdentify(this.user).traits || {}),
+      ...(event.traits || {}),
+    };
+    const userData = this.buildUserData(
+      getUserFields(traits, mappedProperties)
+    );
+    if (userData instanceof Promise) {
+      return userData.then((user) => this.initPixelWithUser(user));
+    }
+    this.initPixelWithUser(userData);
+  }
 
-      if (STANDARD_EVENTS.has(eventName)) {
-        eventProperties.type = EVENT_TYPE_MAP[eventName];
-        normalizeAmountsToMinorUnits(eventProperties);
-        this.callPixelHelper("measure", eventName, eventProperties, {
-          ...(eventId != null && { event_id: eventId }),
-          ...(optOut === true && { opt_out: true }),
-        });
-        continue;
+  private measureMappedEvents(
+    ctx: Context,
+    mappedEvents: MappedEvent[],
+    mappedProperties: Record<string, unknown>,
+    userUpdate: void | Promise<void>
+  ): Context | Promise<Context> {
+    const measure = (): Context => {
+      const event = ctx.getEvent();
+      for (const mappedEvent of mappedEvents) {
+        this.measureEvent(
+          mappedEvent.pixelEventName || event.event,
+          mappedProperties
+        );
       }
+      return ctx;
+    };
 
-      if (eventName !== "custom") {
-        continue;
-      }
+    return userUpdate ? userUpdate.then(measure) : measure();
+  }
 
-      const customName = getValidCustomEventName(customEventName);
+  private measureEvent(
+    eventName: string,
+    mappedProperties: Record<string, unknown>
+  ): void {
+    const type = EVENT_TYPES.get(eventName);
+    if (!type) {
+      return;
+    }
+
+    const options = this.buildEventOptions(mappedProperties);
+    if (eventName === "custom") {
+      const customName = getValidCustomEventName(
+        mappedProperties.custom_event_name
+      );
       if (!customName) {
         this.logger.log(
           "OpenAI Pixel custom events require properties.custom_event_name when destination_event_key is custom. Must be 1-64 chars, alphanumeric with dashes/underscores, and not match standard events."
         );
-        continue;
+        return;
       }
-
-      eventProperties.type = "custom";
-      normalizeAmountsToMinorUnits(eventProperties);
-      this.callPixelHelper("measure", "custom", eventProperties, {
-        custom_event_name: customName,
-        ...(eventId != null && { event_id: eventId }),
-        ...(optOut === true && { opt_out: true }),
-      });
+      options.custom_event_name = customName;
     }
 
-    return ctx;
+    const properties = this.buildEventProperties(type, mappedProperties);
+    this.callPixelHelper("measure", eventName, properties, options);
+  }
+
+  private reportOmission(field: string): void {
+    if (!this.omittedFields.has(field)) {
+      this.omittedFields.add(field);
+      this.logger.log(
+        `OpenAI Pixel omitted unsupported or invalid field: ${field}.`
+      );
+    }
   }
 
   private init(sync: Sync) {
     this.settings = toSettingsObject(sync.settings);
-    this.fieldsMapper = this.fieldMapperFactory.newFieldMapper(sync.field_mappings);
-    this.eventMapper = this.eventMapperFactory.newEventMapper(sync.event_mappings);
+    this.fieldsMapper = this.fieldMapperFactory.newFieldMapper(
+      sync.field_mappings
+    );
+    this.eventMapper = this.eventMapperFactory.newEventMapper(
+      sync.event_mappings
+    );
 
     if (this.testingMode) {
       this.logger.log(
@@ -194,15 +251,23 @@ export class OpenAIPixel implements Plugin {
   }
 
   private initPixel(identifyEvent: JournifyEvent) {
+    const user = this.initialUserData(
+      getUserFields(identifyEvent?.traits || {})
+    );
+    this.initPixelWithUser(user);
+  }
+
+  private initPixelWithUser(user: Record<string, string>) {
     if (!this.consentGranted) {
       return;
     }
-
-    const payload = this.buildInitPayload(identifyEvent);
-
-    // Only initialize if we haven't already or if we have user data to update
-    if (!this.pixelInitialized || (payload.user && Object.keys(payload.user).length > 0)) {
-      this.callPixelHelper("init", payload);
+    const hasUserData = Object.keys(user).length > 0;
+    if (!this.pixelInitialized || hasUserData) {
+      this.callPixelHelper("init", {
+        pixelId: this.settings.pixel_id,
+        ...(this.testingMode && { debug: true }),
+        ...(hasUserData && { user }),
+      });
       this.pixelInitialized = true;
     }
   }
@@ -226,83 +291,218 @@ export class OpenAIPixel implements Plugin {
     }
   }
 
-  private buildInitPayload(identifyEvent: JournifyEvent): Record<string, unknown> {
-    const traits = (identifyEvent?.traits || {}) as Record<string, unknown>;
-    const payload: Record<string, unknown> = {
-      pixelId: this.settings.pixel_id,
-    };
-
-    // Add debug if configured for testing mode
-    if (this.testingMode) {
-      payload.debug = true;
+  private buildEventProperties(
+    type: string,
+    mapped: Record<string, unknown>
+  ): Record<string, unknown> {
+    const allowed = EVENT_FIELDS[type];
+    for (const key of Object.keys(mapped)) {
+      if (
+        !allowed.includes(key) &&
+        !USER_FIELDS.includes(key) &&
+        !OPTION_FIELDS.includes(key)
+      ) {
+        this.reportOmission(`event.${key}`);
+      }
     }
 
-    const user: Record<string, unknown> = {};
-
-    // Email
-    if (typeof traits.email_sha256 === "string" && traits.email_sha256.trim()) {
-      user.email_sha256 = traits.email_sha256;
-    } else if (typeof traits.hashed_email === "string" && traits.hashed_email.trim()) {
-      user.email_sha256 = traits.hashed_email;
+    const properties: Record<string, unknown> = { type };
+    const currency = this.addCurrency(
+      properties,
+      mapped.currency,
+      "event.currency"
+    );
+    this.addAmount(properties, mapped.amount, currency, "event.amount");
+    if (allowed.includes("plan_id")) {
+      this.addString(properties, "plan_id", mapped.plan_id, "event.plan_id");
     }
-
-    // Phone
-    if (typeof traits.phone_number_sha256 === "string" && traits.phone_number_sha256.trim()) {
-      user.phone_number_sha256 = traits.phone_number_sha256;
-    } else if (typeof traits.hashed_phone === "string" && traits.hashed_phone.trim()) {
-      user.phone_number_sha256 = traits.hashed_phone;
+    if (allowed.includes("contents") && mapped.contents != null) {
+      const contents = this.mapContents(mapped.contents, currency);
+      if (contents.length) {
+        properties.contents = contents;
+      }
     }
+    return properties;
+  }
 
-    // External ID
-    if (typeof traits.external_id_sha256 === "string" && traits.external_id_sha256.trim()) {
-      user.external_id_sha256 = traits.external_id_sha256;
+  private mapContents(
+    items: unknown,
+    currency: string | undefined
+  ): Record<string, unknown>[] {
+    if (!Array.isArray(items)) {
+      this.reportOmission("event.contents");
+      return [];
     }
-
-    // First Name
-    if (typeof traits.first_name_sha256 === "string" && traits.first_name_sha256.trim()) {
-      user.first_name_sha256 = traits.first_name_sha256;
-    } else if (typeof traits.hashed_first_name === "string" && traits.hashed_first_name.trim()) {
-      user.first_name_sha256 = traits.hashed_first_name;
+    const contents: Record<string, unknown>[] = [];
+    for (const item of items) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        this.reportOmission("contents[]");
+        continue;
+      }
+      const input = item as Record<string, unknown>;
+      const content: Record<string, unknown> = {};
+      for (const key of Object.keys(input)) {
+        if (!CONTENT_FIELDS.includes(key)) {
+          this.reportOmission(`contents[].${key}`);
+        }
+      }
+      for (const key of ["id", "name", "content_type"]) {
+        this.addString(content, key, input[key], `contents[].${key}`);
+      }
+      if (input.quantity != null) {
+        const quantity = integerValue(input.quantity);
+        if (quantity !== undefined) {
+          content.quantity = quantity;
+        } else {
+          this.reportOmission("contents[].quantity");
+        }
+      }
+      const itemCurrency =
+        input.currency == null
+          ? currency
+          : this.addCurrency(content, input.currency, "contents[].currency");
+      this.addAmount(content, input.amount, itemCurrency, "contents[].amount");
+      if (Object.keys(content).length) {
+        contents.push(content);
+      }
     }
+    return contents;
+  }
 
-    // Last Name
-    if (typeof traits.last_name_sha256 === "string" && traits.last_name_sha256.trim()) {
-      user.last_name_sha256 = traits.last_name_sha256;
-    } else if (typeof traits.hashed_last_name === "string" && traits.hashed_last_name.trim()) {
-      user.last_name_sha256 = traits.hashed_last_name;
+  private buildEventOptions(
+    mapped: Record<string, unknown>
+  ): Record<string, unknown> {
+    const options: Record<string, unknown> = {};
+    this.addString(options, "event_id", mapped.event_id, "options.event_id");
+    if (mapped.opt_out != null) {
+      if (typeof mapped.opt_out === "boolean") {
+        options.opt_out = mapped.opt_out;
+      } else {
+        this.reportOmission("options.opt_out");
+      }
     }
+    return options;
+  }
 
-    // Country
-    if (typeof traits.country_code === "string" && traits.country_code.trim()) {
-      user.country = traits.country_code;
-    } else if (typeof traits.country === "string" && traits.country.trim()) {
-      user.country = traits.country;
+  private addString(
+    target: Record<string, unknown>,
+    key: string,
+    value: unknown,
+    field: string
+  ) {
+    if (value == null) {
+      return;
     }
-
-    // City
-    if (typeof traits.city === "string" && traits.city.trim()) {
-      user.city = traits.city;
+    const text =
+      typeof value === "string"
+        ? value.trim()
+        : typeof value === "number" && Number.isFinite(value)
+        ? String(value)
+        : "";
+    if (text) {
+      target[key] = text;
+    } else {
+      this.reportOmission(field);
     }
+  }
 
-    // Region/State
-    if (typeof traits.region === "string" && traits.region.trim()) {
-      user.region = traits.region;
-    } else if (typeof traits.state === "string" && traits.state.trim()) {
-      user.region = traits.state;
+  private addCurrency(
+    target: Record<string, unknown>,
+    value: unknown,
+    field: string
+  ): string | undefined {
+    if (value == null) {
+      return;
     }
-
-    // Postal Code (correct field name per OpenAI docs)
-    if (typeof traits.postal_code === "string" && traits.postal_code.trim()) {
-      user.postal_code = traits.postal_code;
-    } else if (typeof traits.zip_code === "string" && traits.zip_code.trim()) {
-      user.postal_code = traits.zip_code;
+    const code = typeof value === "string" ? value.trim().toUpperCase() : "";
+    if (/^[A-Z]{3}$/.test(code) && code !== "XXX") {
+      target.currency = code;
+      return code;
     }
+    this.reportOmission(field);
+  }
 
-    if (Object.keys(user).length > 0) {
-      payload.user = user;
+  private addAmount(
+    target: Record<string, unknown>,
+    value: unknown,
+    currency: string | undefined,
+    field: string
+  ) {
+    if (value == null) {
+      return;
     }
+    if (currency && (typeof value === "number" || typeof value === "string")) {
+      // Mapped amounts retain Journify's major-unit input convention. Passing a
+      // string also distinguishes a failed conversion (returned unchanged) from
+      // a successfully converted integer, including numeric overflow cases.
+      const amount = toMinorUnits(String(value), currency);
+      if (typeof amount === "number" && Number.isSafeInteger(amount)) {
+        target.amount = amount;
+        return;
+      }
+    }
+    this.reportOmission(field);
+  }
 
-    return payload;
+  // Initialization stays synchronous for stored digests. Raw mapped identifiers
+  // are hashed before their measurement event is delivered.
+  private initialUserData(fields: Record<string, unknown>): UserData {
+    const user: UserData = {};
+    for (const key of HASHED_FIELDS) {
+      const value = fields[key];
+      if (typeof value === "string" && /^[a-f0-9]{64}$/i.test(value.trim())) {
+        user[key] = value.trim().toLowerCase();
+      }
+    }
+    for (const key of ["country", "city", "region", "postal_code"]) {
+      const value = fields[key];
+      if (value == null || value === "") {
+        continue;
+      }
+      let text = typeof value === "string" ? value.trim() : "";
+      if (key === "country") {
+        text = text.toUpperCase();
+      }
+      const valid =
+        key === "country"
+          ? /^[A-Z]{2}$/.test(text)
+          : key === "postal_code"
+          ? /^[A-Za-z0-9 -]{1,32}$/.test(text)
+          : text.length > 0 && text.length <= 128;
+      if (valid) {
+        user[key] = text;
+      } else {
+        this.reportOmission(`user.${key}`);
+      }
+    }
+    return user;
+  }
+
+  private buildUserData(
+    fields: Record<string, unknown>
+  ): UserData | Promise<UserData> {
+    const user = this.initialUserData(fields);
+    const pending: Promise<void>[] = [];
+    for (const key of HASHED_FIELDS) {
+      const value = fields[key];
+      if (value == null || value === "" || user[key]) {
+        continue;
+      }
+      const normalized = normalizeIdentifier(key, value);
+      if (!normalized) {
+        this.reportOmission(`user.${key}`);
+        continue;
+      }
+      pending.push(
+        sha256Digest(normalized).then(
+          (digest) => {
+            user[key] = digest;
+          },
+          () => this.reportOmission(`user.${key}`)
+        )
+      );
+    }
+    return pending.length ? Promise.all(pending).then(() => user) : user;
   }
 }
 
@@ -316,7 +516,10 @@ function getValidCustomEventName(customEventName: unknown): string {
     /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62}[A-Za-z0-9])?$/.test(
       trimmedCustomEventName
     ) &&
-    !STANDARD_EVENTS.has(trimmedCustomEventName)
+    !EVENT_TYPES.has(trimmedCustomEventName.toLowerCase()) &&
+    !["app_installed", "app_opened"].includes(
+      trimmedCustomEventName.toLowerCase()
+    )
   ) {
     return trimmedCustomEventName;
   }
@@ -324,25 +527,83 @@ function getValidCustomEventName(customEventName: unknown): string {
   return "";
 }
 
-function normalizeAmountsToMinorUnits(eventProperties: Record<string, any>) {
-  const eventCurrency = eventProperties.currency;
-  eventProperties.amount = toMinorUnits(eventProperties.amount, eventCurrency);
+function integerValue(value: unknown): number | undefined {
+  const number =
+    typeof value === "string" && /^[+-]?\d+$/.test(value.trim())
+      ? Number(value)
+      : value;
+  return typeof number === "number" && Number.isSafeInteger(number)
+    ? number
+    : undefined;
+}
 
-  if (!Array.isArray(eventProperties.contents)) {
+function getUserFields(
+  traits: Record<string, unknown>,
+  mapped: Record<string, unknown> = {}
+): Record<string, unknown> {
+  const fields: Record<string, unknown> = {
+    email_sha256: firstString(traits.email_sha256, traits.hashed_email),
+    phone_number_sha256: firstString(
+      traits.phone_number_sha256,
+      traits.hashed_phone
+    ),
+    external_id_sha256: traits.external_id_sha256,
+    first_name_sha256: firstString(
+      traits.first_name_sha256,
+      traits.hashed_first_name
+    ),
+    last_name_sha256: firstString(
+      traits.last_name_sha256,
+      traits.hashed_last_name
+    ),
+    country: firstString(traits.country_code, traits.country),
+    city: traits.city,
+    region: firstString(traits.region, traits.state),
+    postal_code: firstString(traits.postal_code, traits.zip_code),
+  };
+  for (const key of USER_FIELDS) {
+    if (mapped[key] !== undefined) {
+      fields[key] = mapped[key];
+    }
+  }
+  return fields;
+}
+
+function firstString(...values: unknown[]): string | undefined {
+  return values.find(
+    (value) => typeof value === "string" && value.trim() !== ""
+  ) as string | undefined;
+}
+
+function normalizeIdentifier(key: string, value: unknown): string | undefined {
+  if (typeof value !== "string") {
     return;
   }
-
-  eventProperties.contents = eventProperties.contents.map((content: unknown) => {
-    if (!content || typeof content !== "object" || Array.isArray(content)) {
-      return content;
+  const text = value.trim();
+  if (!text) {
+    return;
+  }
+  switch (key) {
+    case "email_sha256": {
+      const email = text.toLowerCase();
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : undefined;
     }
+    case "phone_number_sha256": {
+      const phone = text.replace(/[\s().-]/g, "").replace(/^\+?0*/, "");
+      return /^\d{8,15}$/.test(phone) ? phone : undefined;
+    }
+    case "first_name_sha256":
+    case "last_name_sha256":
+      return text.toLowerCase().replace(/[\s!-/:-@[-`{-~]/g, "") || undefined;
+    case "external_id_sha256":
+      return text;
+  }
+}
 
-    const contentProperties = { ...(content as Record<string, any>) };
-    contentProperties.amount = toMinorUnits(
-      contentProperties.amount,
-      contentProperties.currency || eventCurrency
-    );
-
-    return contentProperties;
-  });
+async function sha256Digest(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
 }

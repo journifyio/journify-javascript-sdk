@@ -1,6 +1,8 @@
 /* eslint-disable  @typescript-eslint/no-explicit-any */
 import { OpenAIPixel } from "../openaiPixel";
 import {
+  FieldMapping,
+  FieldMappingSourceType,
   FilterOperator,
   PluginDependencies,
   TrackingEventType,
@@ -12,7 +14,7 @@ import {
   FieldsMapperMock,
 } from "../../../../../test/mocks/mapping";
 import { JournifyEvent, JournifyEventType } from "../../../../domain/event";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ContextFactoryImpl } from "../../../context";
 import { FieldsMapperFactoryImpl } from "../../lib/fieldMapping";
 import { EventMapperFactoryImpl } from "../../lib/eventMapping";
@@ -656,7 +658,7 @@ describe("OpenAIPixel plugin", () => {
     expect(oaiqFunc).toHaveBeenCalledWith(
       "measure",
       "order_created",
-      { value: 1000, type: "contents" },
+      { type: "contents" },
       {}
     );
   });
@@ -841,6 +843,415 @@ describe("OpenAIPixel plugin", () => {
   });
 });
 
+describe("OpenAI Pixel payload validation", () => {
+  it("sends only documented fields without changing source properties", async () => {
+    const { plugin, oaiq, logger } = createPlugin();
+    const properties = {
+      amount: 19.99,
+      currency: " usd ",
+      order_id: "order-123",
+      shipping: 5,
+      contents: [
+        { id: 123, quantity: "2", amount: "7.875", item_category: "scent" },
+      ],
+    };
+    await plugin.track(context(properties));
+    expect(oaiq).toHaveBeenCalledWith(
+      "measure",
+      "order_created",
+      {
+        type: "contents",
+        amount: 1999,
+        currency: "USD",
+        contents: [{ id: "123", quantity: 2, amount: 788 }],
+      },
+      {}
+    );
+    expect(properties.contents[0]).toEqual({
+      id: 123,
+      quantity: "2",
+      amount: "7.875",
+      item_category: "scent",
+    });
+    expect(logger.log).toHaveBeenCalledWith(
+      "OpenAI Pixel omitted unsupported or invalid field: event.order_id."
+    );
+    await plugin.track(context(properties));
+    expect(
+      logger.log.mock.calls.filter(([message]) =>
+        message.includes("event.order_id")
+      )
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    ["page_viewed", "contents"],
+    ["contents_viewed", "contents"],
+    ["items_added", "contents"],
+    ["checkout_started", "contents"],
+    ["order_created", "contents"],
+    ["lead_created", "customer_action"],
+    ["registration_completed", "customer_action"],
+    ["appointment_scheduled", "customer_action"],
+    ["subscription_created", "plan_enrollment"],
+    ["trial_started", "plan_enrollment"],
+    ["custom", "custom"],
+  ])("builds the documented shape for %s", async (eventName, type) => {
+    const { plugin, oaiq } = createPlugin(eventName);
+    await plugin.track(
+      context({
+        amount: 12.99,
+        currency: "USD",
+        plan_id: "pro",
+        contents: [{ id: "sku-1", quantity: "2", amount: 1 }],
+        custom_event_name: "quote_requested",
+        event_id: 123,
+        opt_out: true,
+      })
+    );
+    const expected: Record<string, unknown> = {
+      type,
+      amount: 1299,
+      currency: "USD",
+    };
+    if (type !== "customer_action") {
+      expected.contents = [{ id: "sku-1", quantity: 2, amount: 100 }];
+    }
+    if (type === "plan_enrollment" || type === "custom") {
+      expected.plan_id = "pro";
+    }
+    expect(oaiq).toHaveBeenCalledWith("measure", eventName, expected, {
+      event_id: "123",
+      opt_out: true,
+      ...(eventName === "custom" && { custom_event_name: "quote_requested" }),
+    });
+  });
+
+  it.each<NonNullable<JournifyEvent["properties"]>>([
+    { amount: 19.99 },
+    { amount: 19.99, currency: "invalid" },
+    { amount: 19.99, currency: "XXX" },
+    { amount: "not-a-number", currency: "USD" },
+    { amount: true, currency: "USD" },
+    { amount: Infinity, currency: "USD" },
+    { amount: NaN, currency: "USD" },
+    { amount: "90071992547409.92", currency: "USD" },
+    { amount: Number.MAX_SAFE_INTEGER, currency: "USD" },
+    { amount: Number.MIN_SAFE_INTEGER, currency: "USD" },
+  ])("omits an invalid amount/currency pair: %p", async (properties) => {
+    const { plugin, oaiq, logger } = createPlugin();
+    await plugin.track(context(properties));
+    const payload = oaiq.mock.calls.find(
+      ([command]) => command === "measure"
+    )[2];
+    expect(payload).not.toHaveProperty("amount");
+    expect(logger.log).toHaveBeenCalledWith(
+      "OpenAI Pixel omitted unsupported or invalid field: event.amount."
+    );
+  });
+
+  it("preserves zero amounts and per-unit item values", async () => {
+    const { plugin, oaiq } = createPlugin();
+    await plugin.track(
+      context({
+        amount: 0,
+        currency: "USD",
+        contents: [{ id: "sku", quantity: 2, amount: 12.99 }],
+      })
+    );
+    expect(oaiq).toHaveBeenCalledWith(
+      "measure",
+      "order_created",
+      {
+        type: "contents",
+        amount: 0,
+        currency: "USD",
+        contents: [{ id: "sku", quantity: 2, amount: 1299 }],
+      },
+      {}
+    );
+  });
+
+  it("validates item values and currency inheritance", async () => {
+    const { plugin, oaiq } = createPlugin();
+    await plugin.track(
+      context({
+        currency: "USD",
+        contents: [
+          null,
+          "bad-item",
+          [],
+          { id: 0, quantity: 0, amount: 0 },
+          { id: "kwd", amount: 1.234, currency: " kwd " },
+          {
+            id: "invalid",
+            name: {},
+            quantity: "2.5",
+            amount: 1.23,
+            currency: "bad-code",
+          },
+          { id: "unsafe", quantity: 9007199254740992, amount: "abc" },
+          {
+            id: "extra",
+            group_id: "not-supported",
+            variant_dict: { size: "L" },
+          },
+        ],
+      })
+    );
+    expect(oaiq).toHaveBeenCalledWith(
+      "measure",
+      "order_created",
+      {
+        type: "contents",
+        currency: "USD",
+        contents: [
+          { id: "0", quantity: 0, amount: 0 },
+          { id: "kwd", amount: 1234, currency: "KWD" },
+          { id: "invalid" },
+          { id: "unsafe" },
+          { id: "extra" },
+        ],
+      },
+      {}
+    );
+  });
+
+  it.each(["not-an-array", 12, {}])(
+    "omits invalid contents: %p",
+    async (contents) => {
+      const { plugin, oaiq } = createPlugin();
+      await plugin.track(context({ contents }));
+      expect(oaiq).toHaveBeenCalledWith(
+        "measure",
+        "order_created",
+        { type: "contents" },
+        {}
+      );
+    }
+  );
+
+  it("omits item amounts when neither item nor event currency is available", async () => {
+    const { plugin, oaiq } = createPlugin();
+    await plugin.track(context({ contents: [{ id: "sku", amount: 12.99 }] }));
+    expect(oaiq).toHaveBeenCalledWith(
+      "measure",
+      "order_created",
+      { type: "contents", contents: [{ id: "sku" }] },
+      {}
+    );
+  });
+
+  it("normalizes and hashes mapped user identifiers before measuring", async () => {
+    const { plugin, oaiq } = createPlugin();
+    await plugin.track(
+      context({
+        email_sha256: " Example@Example.com ",
+        phone_number_sha256: "+1 (415) 555-2671",
+        external_id_sha256: " CaseSensitive-ID ",
+        first_name_sha256: "Mary Jane",
+        last_name_sha256: "O'Connor",
+        country: " us ",
+        city: " San Francisco ",
+        region: " California ",
+        postal_code: "94107",
+      })
+    );
+    expect(oaiq.mock.calls).toEqual([
+      [
+        "init",
+        {
+          pixelId: "test-pixel",
+          user: {
+            email_sha256: digest("example@example.com"),
+            phone_number_sha256: digest("14155552671"),
+            external_id_sha256: digest("CaseSensitive-ID"),
+            first_name_sha256: digest("maryjane"),
+            last_name_sha256: digest("oconnor"),
+            country: "US",
+            city: "San Francisco",
+            region: "California",
+            postal_code: "94107",
+          },
+        },
+      ],
+      ["measure", "order_created", { type: "contents" }, {}],
+    ]);
+  });
+
+  it("uses real catalog-style mappings to route user fields into init.user", async () => {
+    const mappings: FieldMapping[] = [
+      mapping("traits.email", "email_sha256"),
+      mapping("userId", "external_id_sha256"),
+      mapping("properties.value", "amount"),
+    ];
+    const { plugin, oaiq } = createPlugin("order_created", mappings);
+    await plugin.track(
+      new ContextFactoryImpl().newContext({
+        type: JournifyEventType.TRACK,
+        event: "source",
+        userId: "CaseSensitive-ID",
+        traits: { email: "Example@Example.com" },
+        properties: { value: 19.99, currency: "USD", order_id: "order-123" },
+      })
+    );
+    expect(oaiq).toHaveBeenCalledWith("init", {
+      pixelId: "test-pixel",
+      user: {
+        email_sha256: digest("example@example.com"),
+        external_id_sha256: digest("CaseSensitive-ID"),
+      },
+    });
+    expect(oaiq).toHaveBeenLastCalledWith(
+      "measure",
+      "order_created",
+      {
+        type: "contents",
+        amount: 1999,
+        currency: "USD",
+      },
+      {}
+    );
+  });
+
+  it("updates mapped user data on identify without requiring an event mapping", async () => {
+    const { plugin, oaiq } = createPlugin("unmapped", [
+      mapping("traits.email", "email_sha256"),
+    ]);
+    await plugin.identify(
+      new ContextFactoryImpl().newContext({
+        type: JournifyEventType.IDENTIFY,
+        traits: { email: "Example@Example.com" },
+      })
+    );
+    expect(oaiq.mock.calls).toEqual([
+      [
+        "init",
+        {
+          pixelId: "test-pixel",
+          user: {
+            email_sha256: digest("example@example.com"),
+          },
+        },
+      ],
+    ]);
+  });
+
+  it("updates the user before measuring a configured identify conversion", async () => {
+    const { plugin, oaiq } = createPlugin(
+      "registration_completed",
+      [mapping("traits.email", "email_sha256")],
+      TrackingEventType.IDENTIFY_EVENT
+    );
+    const ctx = new ContextFactoryImpl().newContext({
+      type: JournifyEventType.IDENTIFY,
+      traits: { email: "Example@Example.com" },
+    });
+    expect(await plugin.identify(ctx)).toBe(ctx);
+    expect(oaiq.mock.calls).toEqual([
+      [
+        "init",
+        {
+          pixelId: "test-pixel",
+          user: { email_sha256: digest("example@example.com") },
+        },
+      ],
+      ["measure", "registration_completed", { type: "customer_action" }, {}],
+    ]);
+  });
+
+  it("keeps existing hashes and preserves Unicode names during normalization", async () => {
+    const existingHash = digest("example@example.com");
+    const { plugin, oaiq } = createPlugin();
+    await plugin.track(
+      context({
+        email_sha256: ` ${existingHash.toUpperCase()} `,
+        first_name_sha256: " José! ",
+        last_name_sha256: "O’Connor",
+      })
+    );
+    expect(oaiq).toHaveBeenCalledWith("init", {
+      pixelId: "test-pixel",
+      user: {
+        email_sha256: existingHash,
+        first_name_sha256: digest("josé"),
+        last_name_sha256: digest("o’connor"),
+      },
+    });
+  });
+
+  it("uses stored aliases when the primary user field is empty", async () => {
+    const emailHash = digest("example@example.com");
+    const { user, plugin, oaiq } = createPlugin();
+    user.setTraits({
+      email_sha256: " ",
+      hashed_email: emailHash,
+      country_code: "",
+      country: "US",
+      region: "",
+      state: "California",
+      postal_code: "",
+      zip_code: "94107",
+    });
+    await plugin.track(context({}));
+    expect(oaiq).toHaveBeenCalledWith("init", {
+      pixelId: "test-pixel",
+      user: {
+        email_sha256: emailHash,
+        country: "US",
+        region: "California",
+        postal_code: "94107",
+      },
+    });
+  });
+
+  it("omits invalid user data and never logs its values", async () => {
+    const { plugin, oaiq, logger } = createPlugin();
+    await plugin.track(
+      context({
+        email_sha256: "not-an-email",
+        phone_number_sha256: "123",
+        first_name_sha256: "---",
+        country: "USA",
+        city: "X".repeat(129),
+        region: {},
+        postal_code: "bad@postal",
+      })
+    );
+    expect(oaiq.mock.calls).toEqual([
+      ["measure", "order_created", { type: "contents" }, {}],
+    ]);
+    expect(JSON.stringify(logger.log.mock.calls)).not.toContain("not-an-email");
+    expect(logger.log).toHaveBeenCalledWith(
+      "OpenAI Pixel omitted unsupported or invalid field: user.email_sha256."
+    );
+  });
+
+  it("still measures without identifiers when browser hashing fails", async () => {
+    const hash = jest
+      .spyOn(crypto.subtle, "digest")
+      .mockRejectedValueOnce(new Error("unavailable"));
+    try {
+      const { plugin, oaiq } = createPlugin();
+      await plugin.track(context({ email_sha256: "example@example.com" }));
+      expect(oaiq.mock.calls).toEqual([
+        ["measure", "order_created", { type: "contents" }, {}],
+      ]);
+    } finally {
+      hash.mockRestore();
+    }
+  });
+
+  it.each(["ORDER_CREATED", "custom", "app_installed", "app_opened"])(
+    "does not send reserved custom name %s",
+    async (custom_event_name) => {
+      const { plugin, oaiq } = createPlugin("custom");
+      await plugin.track(context({ custom_event_name }));
+      expect(oaiq).not.toHaveBeenCalled();
+    }
+  );
+});
+
 function generatePixelId(): string {
   return Math.floor(Math.random() * 10000000).toString();
 }
@@ -933,11 +1344,11 @@ function testSendingEvent(
       expect(method).toBe("measure");
       if (expectedType !== "custom") {
         expect(arg1).toBe(openaiEventName);
-        expect(arg2).toEqual({ value: 1000, type: expectedType });
+        expect(arg2).toEqual({ type: expectedType });
         expect(arg3).toEqual({ event_id: eventDeduplicationId });
       } else {
         expect(arg1).toBe("custom");
-        expect(arg2).toEqual({ value: 1000, type: "custom" });
+        expect(arg2).toEqual({ type: "custom" });
         expect(arg3).toEqual({
           custom_event_name: customEventName,
           event_id: eventDeduplicationId,
@@ -1087,7 +1498,7 @@ function testLoggingEvent(
   expect(plugin).toBeDefined();
   logger.log.mockClear();
   const customEventName = sourceEventName || "custom_event_name";
-  const customProperties =
+  const customProperties: JournifyEvent["properties"] =
     expectedType === "custom" ? { custom_event_name: customEventName } : {};
 
   switch (eventType) {
@@ -1155,4 +1566,68 @@ function testLoggingEvent(
       { custom_event_name: customEventName },
     ]);
   }
+}
+
+function digest(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function mapping(value: string, name: string): FieldMapping {
+  return {
+    source: { type: FieldMappingSourceType.FIELD, value },
+    target: { name },
+  };
+}
+
+function context(properties: JournifyEvent["properties"]) {
+  return new ContextFactoryImpl().newContext({
+    type: JournifyEventType.TRACK,
+    event: "source",
+    properties,
+  });
+}
+
+function createPlugin(
+  eventName = "order_created",
+  fieldMappings: FieldMapping[] = [],
+  eventType = TrackingEventType.TRACK_EVENT
+) {
+  const browser = new BrowserMock();
+  const oaiq = jest.fn();
+  const win = { ...window };
+  win.oaiq = oaiq;
+  browser.setWindow(win);
+  const logger = { log: jest.fn() };
+  const user = new UserMock();
+  const plugin = new OpenAIPixel({
+    sync: {
+      id: "sync",
+      destination_app: "openai_pixel",
+      settings: [{ key: "pixel_id", value: "test-pixel" }],
+      field_mappings: fieldMappings,
+      event_mappings: [
+        {
+          enabled: true,
+          destination_event_key: eventName,
+          event_type: eventType,
+          event_name: "source",
+        },
+      ],
+    },
+    browser,
+    logger,
+    user,
+    testingWriteKey: false,
+    additionalPIIKeys: [],
+    fieldMapperFactory: new FieldsMapperFactoryImpl(),
+    eventMapperFactory: new EventMapperFactoryImpl(),
+    sentry: {
+      setTag: jest.fn(),
+      setResponse: jest.fn(),
+      captureException: jest.fn(),
+      captureMessage: jest.fn(),
+    },
+  });
+  oaiq.mockClear();
+  return { plugin, oaiq, logger, user };
 }
