@@ -7,7 +7,11 @@ import { Browser } from "../../browser";
 import { toSettingsObject } from "../lib/settings";
 import { User } from "../../../domain/user";
 import { getStoredIdentify } from "../lib/identify";
-import { JournifyEvent, MappedEvent } from "../../../domain/event";
+import {
+  JournifyEvent,
+  JournifyEventType,
+  MappedEvent,
+} from "../../../domain/event";
 import { toMinorUnits } from "./utils";
 
 declare global {
@@ -109,9 +113,9 @@ export class OpenAIPixel implements Plugin {
 
     const event = ctx.getEvent();
     const properties = this.fieldsMapper.mapEvent(event);
-    const userUpdate = this.updatePixelUser(event, properties);
+    const userData = this.preparePixelUser(event, properties);
     const conversions = this.eventMapper.applyEventMapping(event);
-    return this.measureMappedEvents(ctx, conversions, properties, userUpdate);
+    return this.measureMappedEvents(ctx, conversions, properties, userData);
   }
 
   updateSettings(sync: Sync): void {
@@ -130,39 +134,36 @@ export class OpenAIPixel implements Plugin {
     }
 
     const mappedProperties = this.fieldsMapper.mapEvent(event);
-    const userUpdate = this.updatePixelUser(event, mappedProperties);
+    const userData = this.preparePixelUser(event, mappedProperties);
     return this.measureMappedEvents(
       ctx,
       mappedEvents,
       mappedProperties,
-      userUpdate
+      userData
     );
   }
 
-  private updatePixelUser(
+  private preparePixelUser(
     event: JournifyEvent,
     mappedProperties: Record<string, unknown>
-  ): void | Promise<void> {
-    const traits = {
-      ...(getStoredIdentify(this.user).traits || {}),
-      ...(event.traits || {}),
-    };
-    const userData = this.buildUserData(
-      getUserFields(traits, mappedProperties)
-    );
-    if (userData instanceof Promise) {
-      return userData.then((user) => this.initPixelWithUser(user));
-    }
-    this.initPixelWithUser(userData);
+  ): UserData | Promise<UserData> {
+    const storedTraits = getStoredIdentify(this.user).traits || {};
+    const traits =
+      event.type === JournifyEventType.GROUP
+        ? storedTraits
+        : { ...storedTraits, ...event.traits };
+    return this.buildUserData(getUserFields(traits, mappedProperties));
   }
 
   private measureMappedEvents(
     ctx: Context,
     mappedEvents: MappedEvent[],
     mappedProperties: Record<string, unknown>,
-    userUpdate: void | Promise<void>
+    userData: UserData | Promise<UserData>
   ): Context | Promise<Context> {
-    const measure = (): Context => {
+    const measure = (user: UserData): Context => {
+      // The pixel uses the active user for every measurement in this batch.
+      this.initPixelWithUser(user);
       const event = ctx.getEvent();
       for (const mappedEvent of mappedEvents) {
         this.measureEvent(
@@ -173,7 +174,9 @@ export class OpenAIPixel implements Plugin {
       return ctx;
     };
 
-    return userUpdate ? userUpdate.then(measure) : measure();
+    return userData instanceof Promise
+      ? userData.then(measure)
+      : measure(userData);
   }
 
   private measureEvent(

@@ -844,6 +844,73 @@ describe("OpenAIPixel plugin", () => {
 });
 
 describe("OpenAI Pixel payload validation", () => {
+  it.each([
+    { mappings: [], expectedCity: "Person City" },
+    { mappings: [mapping("traits.city", "city")], expectedCity: "Group City" },
+  ])(
+    "uses stored user traits for group conversions unless explicitly mapped: $expectedCity",
+    async ({ mappings, expectedCity }) => {
+      const { plugin, oaiq, user } = createPlugin(
+        "order_created",
+        mappings,
+        TrackingEventType.GROUP_EVENT
+      );
+      const personEmail = digest("person@example.com");
+      user.setTraits({ hashed_email: personEmail, city: "Person City" });
+      const ctx = new ContextFactoryImpl().newContext({
+        type: JournifyEventType.GROUP,
+        traits: {
+          hashed_email: digest("group@example.com"),
+          city: "Group City",
+        },
+      });
+      await plugin.group(ctx);
+      expect(oaiq.mock.calls).toEqual([
+        [
+          "init",
+          {
+            pixelId: "test-pixel",
+            user: { email_sha256: personEmail, city: expectedCity },
+          },
+        ],
+        ["measure", "order_created", { type: "contents" }, {}],
+      ]);
+    }
+  );
+
+  it("keeps the correct user active for overlapping conversions", async () => {
+    const { plugin, oaiq } = createPlugin();
+    const hash = jest
+      .spyOn(crypto.subtle, "digest")
+      .mockResolvedValueOnce(new Uint8Array(32).fill(1).buffer)
+      .mockResolvedValueOnce(new Uint8Array(32).fill(2).buffer);
+    try {
+      await Promise.all([
+        plugin.track(context({ event_id: "A", email_sha256: "a@example.com" })),
+        plugin.track(context({ event_id: "B", email_sha256: "b@example.com" })),
+      ]);
+      let activeEmail: string | undefined;
+      const measurements = [];
+      for (const [command, payload, , options] of oaiq.mock.calls) {
+        if (command === "init") {
+          activeEmail = payload.user.email_sha256;
+        }
+        if (command === "measure") {
+          measurements.push([options.event_id, activeEmail]);
+        }
+      }
+      expect(measurements).toHaveLength(2);
+      expect(measurements).toEqual(
+        expect.arrayContaining([
+          ["A", "01".repeat(32)],
+          ["B", "02".repeat(32)],
+        ])
+      );
+    } finally {
+      hash.mockRestore();
+    }
+  });
+
   it("sends only documented fields without changing source properties", async () => {
     const { plugin, oaiq, logger } = createPlugin();
     const properties = {
