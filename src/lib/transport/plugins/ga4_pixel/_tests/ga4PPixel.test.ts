@@ -22,6 +22,7 @@ describe("GA4 Pixel", () => {
     browser.setDocument(document);
     browser.setWindow(window);
     browser.setInjectScriptFn(jest.fn());
+    browser.setScriptAlreadyInPageFn(() => false);
     user = new UserMock(randomUUID(), randomUUID(), {}, {});
     mesurementId = "G-XXXXXXXXXX";
     time = "2024-05-14T15:41:51.787Z";
@@ -135,7 +136,10 @@ describe("GA4 Pixel", () => {
     new GA4Pixel(deps);
 
     expect(injectScriptFn).toHaveBeenCalledTimes(1);
-    expect(injectScriptFn).toHaveBeenCalledWith(expectedURL, { async: true });
+    expect(injectScriptFn).toHaveBeenCalledWith(expectedURL, {
+      async: true,
+      onload: expect.any(Function),
+    });
   });
 
   it("should add to cart event", () => {

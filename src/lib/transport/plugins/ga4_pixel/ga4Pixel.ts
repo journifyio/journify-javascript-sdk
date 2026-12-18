@@ -7,7 +7,7 @@ import { getStoredIdentify } from "../lib/identify";
 import { toSettingsObject } from "../lib/settings";
 import { Sync, Plugin, PluginDependencies, Logger } from "../plugin";
 import { hashPII } from "../lib/hashPII";
-import { googleTagScriptURL } from "../lib/googleTag";
+import { GoogleTagCommands } from "../lib/googleTag";
 
 export class GA4Pixel implements Plugin {
   public readonly name = "ga4_pixel";
@@ -124,16 +124,11 @@ export class GA4Pixel implements Plugin {
 
 
   private loadScript(measurementID: string) {
-    const localWindow = this.browser.window();
-
-    localWindow.JDataLayer = localWindow.JDataLayer || [];
-
-    // Using a custom gtag to push to JDatalayer to avoid conflicts with any existing gtags.
+    // Pushes to JDataLayer to avoid conflicts with the site's own Google tags,
+    // or to the site's tag when the site already loads the same measurement ID.
     // Docs: https://developers.google.com/tag-platform/tag-manager/datalayer?hl=en#rename_the_data_layer
-    this.pushToGtag = function () {
-      // eslint-disable-next-line prefer-rest-params
-      localWindow.JDataLayer.push(arguments);
-    };
+    const googleTag = new GoogleTagCommands(this.browser, measurementID);
+    this.pushToGtag = (...args: any[]) => googleTag.push(...args);
 
     // Setting up the config object
     const config: Record<string, any> = {};
@@ -151,13 +146,6 @@ export class GA4Pixel implements Plugin {
      this.pushToGtag("config", measurementID, config);
 
     // Load the gtag script with l paramater to set the new data layer name
-    this.browser.injectScript(
-      googleTagScriptURL({
-        tagID: measurementID,
-        gatewayPath: this.settings?.tag_gateway_path,
-        dataLayerName: "JDataLayer",
-      }),
-      { async: true }
-    );
+    googleTag.loadScript(this.settings?.tag_gateway_path);
   }
 }
