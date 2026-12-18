@@ -5,11 +5,7 @@ import { Browser } from "../../browser";
 import { EventMapper } from "../lib/eventMapping";
 import { FieldsMapper } from "../lib/fieldMapping";
 import { toSettingsObject } from "../lib/settings";
-import {
-  googleTagScriptURL,
-  JOURNIFY_DATA_LAYER,
-  pushToJournifyDataLayer,
-} from "../lib/googleTag";
+import { GoogleTagCommands, JOURNIFY_DATA_LAYER } from "../lib/googleTag";
 import { getStoredIdentify } from "../lib/identify";
 import { JournifyEvent, JournifyEventType } from "../../../domain/event";
 import { toLowerCase, trim } from "../lib/tranformations";
@@ -24,6 +20,7 @@ export class GoogleAdsGtag implements Plugin {
   private readonly eventMapper: EventMapper;
   private readonly testingMode: boolean;
   private readonly logger: Logger;
+  private googleTag!: GoogleTagCommands;
 
   public constructor(deps: PluginDependencies) {
     this.user = deps.user;
@@ -133,6 +130,10 @@ export class GoogleAdsGtag implements Plugin {
 
   private init(sync: Sync) {
     this.settings = toSettingsObject(sync.settings);
+    this.googleTag = new GoogleTagCommands(
+      this.browser,
+      this.settings.google_ads_gtag_id
+    );
     if (this.testingMode) {
       this.logger.log(
         `Google Ads gtag ${this.settings.google_ads_gtag_id} is detected, but script is not injected because you are using a testing write key.`
@@ -146,16 +147,10 @@ export class GoogleAdsGtag implements Plugin {
   }
 
   // Loads gtag.js on Journify's own data layer, so the site's own Google tags,
-  // which read window.dataLayer, don't pick up Journify's commands.
+  // which read window.dataLayer, don't pick up Journify's commands. When the
+  // site already loads the same tag ID, the commands go to the site's tag.
   private loadGtagScript() {
-    const scriptURL = googleTagScriptURL({
-      tagID: this.settings.google_ads_gtag_id,
-      gatewayPath: this.settings.tag_gateway_path,
-      dataLayerName: JOURNIFY_DATA_LAYER,
-    });
-    if (!this.browser.scriptAlreadyInPage(scriptURL)) {
-      this.browser.injectScript(scriptURL, { async: true });
-    }
+    this.googleTag.loadScript(this.settings.tag_gateway_path);
   }
 
   private initTag(identifyEvent: JournifyEvent) {
@@ -190,7 +185,7 @@ export class GoogleAdsGtag implements Plugin {
       return;
     }
 
-    pushToJournifyDataLayer(this.browser.window(), ...args);
+    this.googleTag.push(...args);
   }
 
   // remove the fields that should only be sent on gtag("set") call from properties

@@ -77,7 +77,7 @@ describe("Google Ads Gtag", () => {
     expect(injectScriptFunc).toHaveBeenCalledTimes(1);
     expect(injectScriptFunc).toHaveBeenCalledWith(
       `https://www.googletagmanager.com/gtag/js?id=${generatedGtagId}&l=JDataLayer`,
-      { async: true }
+      { async: true, onload: expect.any(Function) }
     );
     expect((browser.window() as any).dataLayer).toBeUndefined();
     expect((browser.window() as any).gtag).toBeUndefined();
@@ -240,6 +240,7 @@ describe("Google Ads Gtag", () => {
       expect(injectScriptFunc).toHaveBeenCalledTimes(1);
       expect(injectScriptFunc).toHaveBeenCalledWith(expectedURL, {
         async: true,
+        onload: expect.any(Function),
       });
     });
 
@@ -269,22 +270,71 @@ describe("Google Ads Gtag", () => {
       ]);
     });
 
-    it("should load its own gtag even if the site already loads the tag on window.dataLayer", () => {
+    it("should not load its own gtag when the site's gtag.js for the same tag is in the page", () => {
+      const browser = new BrowserMock();
+      browser.setWindow({ ...window });
+      browser.setDocument({
+        scripts: [
+          {
+            src: "https://www.googletagmanager.com/gtag/js?id=AW-16447049866&cx=c",
+          },
+        ],
+      } as any);
+      const injectScriptFunc = jest.fn();
+      browser.setInjectScriptFn(injectScriptFunc);
+      browser.setScriptAlreadyInPageFn(() => false);
+
+      new GoogleAdsGtag(newGatewayDependencies(browser, "AW-16447049866"));
+
+      expect(injectScriptFunc).not.toHaveBeenCalled();
+      expect(browser.window().JDataLayer).toBeUndefined();
+      expect(
+        Array.from((browser.window() as any).dataLayer, (command: IArguments) =>
+          Array.from(command)
+        )
+      ).toEqual([["set", "user_data", { email: "Email@Example.com" }]]);
+    });
+
+    it("should send its commands to the site's tag when the site already loaded the same tag ID", () => {
       const browser = new BrowserMock();
       browser.setWindow({ ...window });
       const injectScriptFunc = jest.fn();
       browser.setInjectScriptFn(injectScriptFunc);
-      browser.setScriptAlreadyInPageFn(
-        (url) =>
-          url === "https://www.googletagmanager.com/gtag/js?id=AW-16447049866"
+      browser.setScriptAlreadyInPageFn(() => false);
+      const localWindow = browser.window() as any;
+      // What the site's gtag.js leaves on the page once it loaded the tag.
+      localWindow.dataLayer = [];
+      localWindow.google_tag_manager = {
+        "AW-16447049866": { dataLayer: { name: "dataLayer" } },
+      };
+      const deps = newGatewayDependencies(browser, "AW-16447049866");
+      deps.sync.event_mappings = [
+        {
+          enabled: true,
+          event_type: TrackingEventType.TRACK_EVENT,
+          event_name: "Lead Created",
+          destination_event_key: "AW-16447049866/label123/WEBPAGE",
+          filters: [],
+        },
+      ];
+
+      const plugin = new GoogleAdsGtag(deps);
+      plugin.track(
+        new ContextFactoryImpl().newContext({
+          type: JournifyEventType.TRACK,
+          event: "Lead Created",
+          properties: {},
+        } as JournifyEvent)
       );
 
-      new GoogleAdsGtag(newGatewayDependencies(browser, "AW-16447049866"));
-
-      expect(injectScriptFunc).toHaveBeenCalledWith(
-        "/xq5d/?id=AW-16447049866&l=JDataLayer",
-        { async: true }
-      );
+      expect(injectScriptFunc).not.toHaveBeenCalled();
+      expect(localWindow.JDataLayer).toBeUndefined();
+      expect(
+        localWindow.dataLayer.map((command: IArguments) => Array.from(command))
+      ).toEqual([
+        ["set", "user_data", { email: "Email@Example.com" }],
+        ["event", "conversion", { send_to: "AW-16447049866/label123" }],
+      ]);
     });
   });
 
