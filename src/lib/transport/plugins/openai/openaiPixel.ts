@@ -221,7 +221,8 @@ export class OpenAIPixel implements Plugin {
       sync.field_mappings
     );
     this.eventMapper = this.eventMapperFactory.newEventMapper(
-      sync.event_mappings
+      sync.event_mappings,
+      sync.record_filters,
     );
 
     if (this.testingMode) {

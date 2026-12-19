@@ -78,6 +78,7 @@ export interface Sync {
   settings: SyncSetting[];
   field_mappings: FieldMapping[];
   event_mappings: EventMapping[];
+  record_filters?: RecordFilter[];
 }
 
 export interface SyncSetting {
@@ -144,9 +145,31 @@ export enum FilterOperator {
   LESS_THAN_OR_EQ = "<=",
   EMPTY = "is empty",
   NOT_EMPTY = "is not empty",
+  IN = "in",
+  NOT_IN = "not in",
+  EXISTS = "exists",
+  NOT_EXISTS = "not exists",
+}
+
+export enum RecordFilterScope {
+  ANY = "any",
+  EVENT = "event",
+}
+
+// RecordFilter decides which events a sync sends. An "any" filter applies to every event.
+// An "event" filter applies to one source event; with a destination_event_key it is narrowed:
+// it replaces the general filter of that source event for that destination event.
+export interface RecordFilter {
+  scope: RecordFilterScope;
+  event_type?: TrackingEventType;
+  event_name?: string;
+  destination_event_key?: string;
+  match_any: boolean;
+  conditions: EventFilter[];
 }
 
 export interface PixelEventMapping {
   pixelEventName: string;
   filters: EventFilter[];
+  recordFilter?: RecordFilter;
 }

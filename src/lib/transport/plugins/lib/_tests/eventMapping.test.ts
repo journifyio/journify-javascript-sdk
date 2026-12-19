@@ -2,6 +2,7 @@ import {EventFilter, EventMapping, FilterOperator, TrackingEventType} from "../.
 import {JournifyEvent, JournifyEventType} from "../../../../domain/event";
 import {Context} from "../../../context";
 import {EventMapperFactoryImpl} from "../eventMapping";
+import {RecordFilter, RecordFilterScope} from "../../plugin";
 
 describe("EventMapper", () => {
     const eventMapperFactory = new EventMapperFactoryImpl();
@@ -875,5 +876,128 @@ describe("EventMapper", () => {
                 { pixelEventName: "PURCHASE_2" },
             ]);
         });
+    });
+});
+
+// The event mapper sends an event only as the destination events whose record filters it matches.
+describe("EventMapper record filters", () => {
+    const eventMapperFactory = new EventMapperFactoryImpl();
+    const cases: {
+        name: string;
+        event: JournifyEvent;
+        eventMappings: EventMapping[];
+        recordFilters: RecordFilter[];
+        expected: string[];
+    }[] = [
+        {
+            name: "no record filters: every mapping fires",
+            event: {type: JournifyEventType.TRACK, event: "purchase", properties: {company: "Other"}},
+            eventMappings: [
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Purchase", enabled: true},
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Lead", enabled: true},
+            ],
+            recordFilters: [],
+            expected: ["Purchase", "Lead"],
+        },
+        {
+            name: "any record filter blocks every destination event",
+            event: {type: JournifyEventType.TRACK, event: "purchase", properties: {company: "Other"}},
+            eventMappings: [
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Purchase", enabled: true},
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Lead", enabled: true},
+            ],
+            recordFilters: [
+                {scope: RecordFilterScope.ANY, match_any: false, conditions: [{field: "properties.company", operator: FilterOperator.EQUALS, value: ["Acme"]}]},
+            ],
+            expected: [],
+        },
+        {
+            name: "narrowed filter replaces the general filter for its destination event",
+            event: {type: JournifyEventType.TRACK, event: "purchase", properties: {company: "Other"}, context: {device: {type: "ios"}}},
+            eventMappings: [
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Purchase", enabled: true},
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Lead", enabled: true},
+            ],
+            recordFilters: [
+                {scope: RecordFilterScope.EVENT, event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", match_any: false, conditions: [{field: "properties.company", operator: FilterOperator.EQUALS, value: ["Acme"]}]},
+                {scope: RecordFilterScope.EVENT, event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Lead", match_any: false, conditions: [{field: "context.device.type", operator: FilterOperator.IN, value: ["ios", "iOS"]}]},
+            ],
+            expected: ["Lead"],
+        },
+        {
+            name: "match any passes when one condition matches",
+            event: {type: JournifyEventType.TRACK, event: "purchase", properties: {company: "Other"}, context: {device: {type: "ios"}}},
+            eventMappings: [
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Purchase", enabled: true},
+            ],
+            recordFilters: [
+                {scope: RecordFilterScope.EVENT, event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", match_any: true, conditions: [{field: "properties.company", operator: FilterOperator.EQUALS, value: ["Acme"]}, {field: "context.device.type", operator: FilterOperator.EQUALS, value: ["ios"]}]},
+            ],
+            expected: ["Purchase"],
+        },
+        {
+            name: "not in rejects every listed value",
+            event: {type: JournifyEventType.TRACK, event: "purchase", context: {device: {type: "Android"}}},
+            eventMappings: [
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Purchase", enabled: true},
+            ],
+            recordFilters: [
+                {scope: RecordFilterScope.ANY, match_any: false, conditions: [{field: "context.device.type", operator: FilterOperator.NOT_IN, value: ["android", "Android", "ios", "iOS"]}]},
+            ],
+            expected: [],
+        },
+        {
+            name: "exists matches a null value but is not empty does not",
+            event: {type: JournifyEventType.TRACK, event: "purchase", properties: {coupon: null}},
+            eventMappings: [
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "WithCoupon", enabled: true},
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "NonEmptyCoupon", enabled: true},
+            ],
+            recordFilters: [
+                {scope: RecordFilterScope.EVENT, event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "WithCoupon", match_any: false, conditions: [{field: "properties.coupon", operator: FilterOperator.EXISTS, value: null}]},
+                {scope: RecordFilterScope.EVENT, event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "NonEmptyCoupon", match_any: false, conditions: [{field: "properties.coupon", operator: FilterOperator.NOT_EMPTY, value: null}]},
+            ],
+            expected: ["WithCoupon"],
+        },
+        {
+            name: "not exists matches a missing property",
+            event: {type: JournifyEventType.PAGE, properties: {}},
+            eventMappings: [
+                {event_type: TrackingEventType.PAGE_EVENT, destination_event_key: "PageView", enabled: true},
+            ],
+            recordFilters: [
+                {scope: RecordFilterScope.EVENT, event_type: TrackingEventType.PAGE_EVENT, match_any: false, conditions: [{field: "properties.coupon", operator: FilterOperator.NOT_EXISTS, value: null}]},
+            ],
+            expected: ["PageView"],
+        },
+        {
+            name: "orphaned narrowed filter has no effect",
+            event: {type: JournifyEventType.TRACK, event: "purchase", properties: {company: "Other"}},
+            eventMappings: [
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Purchase", enabled: true},
+            ],
+            recordFilters: [
+                {scope: RecordFilterScope.EVENT, event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Deleted", match_any: false, conditions: [{field: "properties.company", operator: FilterOperator.EQUALS, value: ["Acme"]}]},
+            ],
+            expected: ["Purchase"],
+        },
+        {
+            name: "legacy mapping filters still apply alongside record filters",
+            event: {type: JournifyEventType.TRACK, event: "purchase", properties: {company: "Acme", amount: 5}},
+            eventMappings: [
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Purchase", filters: [{field: "properties.amount", operator: FilterOperator.GREATER_THAN, value: 10}], enabled: true},
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Lead", enabled: true},
+            ],
+            recordFilters: [
+                {scope: RecordFilterScope.ANY, match_any: false, conditions: [{field: "properties.company", operator: FilterOperator.EQUALS, value: ["Acme"]}]},
+            ],
+            expected: ["Lead"],
+        },
+    ];
+
+    it.each(cases)("$name", ({event, eventMappings, recordFilters, expected}) => {
+        const eventMapper = eventMapperFactory.newEventMapper(eventMappings, recordFilters);
+        const got = eventMapper.applyEventMapping(event).map((e) => e.pixelEventName);
+        expect(got.sort()).toEqual([...expected].sort());
     });
 });

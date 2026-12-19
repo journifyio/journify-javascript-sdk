@@ -83,7 +83,10 @@ export class XPixel implements Plugin {
     this.fieldsMapper = this.fieldMapperFactory.newFieldMapper(
       sync.field_mappings
     );
-    this.eventMapper = this.eventMapperFactory.newEventMapper(sync.event_mappings);
+    this.eventMapper = this.eventMapperFactory.newEventMapper(
+      sync.event_mappings,
+      sync.record_filters,
+    );
     this.settings = toSettingsObject(sync.settings);
 
     if (this.testingMode) {

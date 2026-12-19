@@ -102,7 +102,8 @@ export class RedditPixel implements Plugin {
       sync.field_mappings
     );
     this.eventMapper = this.eventMapperFactory.newEventMapper(
-      sync.event_mappings
+      sync.event_mappings,
+      sync.record_filters,
     );
     this.settings = toSettingsObject(sync.settings);
 
