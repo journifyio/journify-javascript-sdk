@@ -588,6 +588,67 @@ describe("EventMapper", () => {
             });
         });
 
+        describe("matchFilter - multiple values and empty checks", () => {
+            const O = FilterOperator;
+            it.each([
+                // any of the values may match
+                [O.STARTS_WITH, ["ib", "IB"], "IB Contact US", true],
+                [O.STARTS_WITH, ["ib", "IB"], "ib_contact_us", true],
+                [O.STARTS_WITH, ["ib", "IB"], "Contact IB", false],
+                [O.STARTS_WITH, ["IB"], "IB Contact US", true],
+                [O.ENDS_WITH, ["us", "US"], "IB Contact US", true],
+                [O.ENDS_WITH, ["us", "US"], "US Contact", false],
+                [O.CONTAINS, ["contact", "Contact"], "IB Contact US", true],
+                [O.CONTAINS, ["foo", "bar"], "IB Contact US", false],
+                [O.CONTAINS, ["foo", "IB"], ["IB", "US"], true],
+                [O.EQUALS, ["ib", "IB"], "IB", true],
+                [O.EQUALS, ["ib", "IB"], "IB Contact", false],
+                [O.EQUALS, ["41", "42"], 42, true],
+                [O.NOT_EQUALS, ["IB"], "IB", false],
+                [O.NOT_EQUALS, ["IB", "ib"], "IB", true],
+                [O.NOT_CONTAINS, ["IB"], "IB Contact US", false],
+                [O.NOT_CONTAINS, ["IB", "foo"], "IB Contact US", true],
+                [O.GREATER_THAN, ["10", "100"], 50, true],
+                [O.LESS_THAN, ["10", "20"], 50, false],
+                [O.STARTS_WITH, [], "IB", false],
+                // equals is an exact match, not a substring match
+                [O.EQUALS, "IB Contact", "IB", false],
+                // text operators on missing or non-text values
+                [O.STARTS_WITH, ["ib", "IB"], undefined, false],
+                [O.STARTS_WITH, "4", 42, false],
+                [O.ENDS_WITH, "2", 42, false],
+                [O.CONTAINS, "4", 42, false],
+                [O.NOT_CONTAINS, "4", 42, true],
+                // empty checks
+                [O.EMPTY, null, undefined, true],
+                [O.EMPTY, null, null, true],
+                [O.EMPTY, null, "", true],
+                [O.EMPTY, null, 0, true],
+                [O.EMPTY, undefined, "IB", false],
+                [O.EMPTY, null, false, false],
+                [O.NOT_EMPTY, null, "IB", true],
+                [O.NOT_EMPTY, undefined, 1, true],
+                [O.NOT_EMPTY, null, "", false],
+                [O.NOT_EMPTY, null, undefined, false],
+            ])("%s %j on %j => %s", (operator, value, eventValue, matches) => {
+                const mapper = eventMapperFactory.newEventMapper([
+                    {
+                        enabled: true,
+                        event_type: TrackingEventType.TRACK_EVENT,
+                        event_name: "test",
+                        destination_event_key: "DEST",
+                        filters: [{ field: "properties.cta_type", operator, value }],
+                    },
+                ]);
+                const mapped = mapper.applyEventMapping({
+                    type: JournifyEventType.TRACK,
+                    event: "test",
+                    properties: { cta_type: eventValue },
+                } as JournifyEvent);
+                expect(mapped).toEqual(matches ? [{ pixelEventName: "DEST" }] : []);
+            });
+        });
+
         describe("matchFilter - edge cases", () => {
             function makeMapper(filter: EventFilter) {
                 return eventMapperFactory.newEventMapper([

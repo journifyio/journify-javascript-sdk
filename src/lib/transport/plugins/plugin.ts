@@ -142,6 +142,8 @@ export enum FilterOperator {
   GREATER_THAN_OR_EQ = ">=",
   LESS_THAN = "<",
   LESS_THAN_OR_EQ = "<=",
+  EMPTY = "is empty",
+  NOT_EMPTY = "is not empty",
 }
 
 export interface PixelEventMapping {
