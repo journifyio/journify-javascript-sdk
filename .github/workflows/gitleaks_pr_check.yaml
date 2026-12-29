@@ -1,0 +1,70 @@
+name: Gitleaks PR Check
+
+# Scans the commits of every pull request for hardcoded secrets (API keys,
+# tokens, passwords) and fails the check if any are found.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+# A new push to a PR cancels its in-flight run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GITLEAKS_VERSION: 8.30.1
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # full history, so the PR's commit range can be scanned
+
+      - name: Install gitleaks (checksum-verified)
+        run: |
+          set -euo pipefail
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$tarball" "$base/$tarball"
+          curl -sSfL -o checksums.txt "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          grep " $tarball\$" checksums.txt | sha256sum -c -
+          tar -xzf "$tarball" gitleaks
+          sudo mv gitleaks /usr/local/bin/
+          rm -f "$tarball" checksums.txt
+          gitleaks version
+
+      - name: Scan PR commits for secrets
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gitleaks git . \
+            --log-opts="${BASE_SHA}..${HEAD_SHA}" \
+            --redact \
+            --verbose \
+            --no-banner \
+            --report-format json \
+            --report-path gitleaks-report.json
+
+      - name: Summarize findings
+        if: failure()
+        run: |
+          [ -s gitleaks-report.json ] || exit 0
+          {
+            echo "## 🔑 Gitleaks found $(jq length gitleaks-report.json) potential secret(s)"
+            echo
+            echo "| Rule | File | Line | Commit | Author |"
+            echo "|---|---|---|---|---|"
+            jq -r '.[] | "| \(.RuleID) | `\(.File)` | \(.StartLine) | \(.Commit[:8]) | \(.Author) |"' gitleaks-report.json
+            echo
+            echo "**If it is a real secret, rotate it.** Removing it in a new commit does not remove it from git history."
+            echo
+            echo "False positive? Add \`# gitleaks:allow\` at the end of the line, or add the finding's \`Fingerprint\` (see the scan step log) to \`.gitleaksignore\` at the repo root."
+          } >> "$GITHUB_STEP_SUMMARY"
