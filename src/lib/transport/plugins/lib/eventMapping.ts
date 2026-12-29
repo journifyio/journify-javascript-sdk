@@ -1,3 +1,4 @@
+/* eslint-disable  @typescript-eslint/no-explicit-any */
 import {
   EventFilter,
   EventMapping,
@@ -143,29 +144,47 @@ function matchFilters(event: object, filters: EventFilter[]): boolean {
 
 function matchFilter(event: object, filter: EventFilter): boolean {
   const eventValue = getValue(event, filter.field);
-  const coercedFilterValue = coerceToType(filter.value, eventValue);
   switch (filter.operator) {
-    case FilterOperator.EQUALS:
-      if (coercedFilterValue === eventValue) {
-        return true;
-      }
+    case FilterOperator.EMPTY:
+      return isEmpty(eventValue);
 
-      return filter.value?.includes(eventValue);
+    case FilterOperator.NOT_EMPTY:
+      return !isEmpty(eventValue);
+  }
+
+  // A filter with multiple values matches if any of them does, same as the server-side mapper
+  const filterValues = Array.isArray(filter.value)
+    ? filter.value
+    : [filter.value];
+  return filterValues.some((filterValue) =>
+    compareValues(eventValue, filterValue, filter.operator),
+  );
+}
+
+function compareValues(
+  eventValue: any,
+  filterValue: any,
+  operator: FilterOperator,
+): boolean {
+  const coercedFilterValue: any = coerceToType(filterValue, eventValue);
+  switch (operator) {
+    case FilterOperator.EQUALS:
+      return eventValue === coercedFilterValue;
 
     case FilterOperator.NOT_EQUALS:
-      return coercedFilterValue !== eventValue;
+      return eventValue !== coercedFilterValue;
 
     case FilterOperator.CONTAINS:
-      return eventValue?.includes(filter.value);
+      return contains(eventValue, filterValue);
 
     case FilterOperator.NOT_CONTAINS:
-      return !eventValue?.includes(filter.value);
+      return !contains(eventValue, filterValue);
 
     case FilterOperator.STARTS_WITH:
-      return eventValue?.startsWith(filter.value);
+      return typeof eventValue === "string" && eventValue.startsWith(filterValue);
 
     case FilterOperator.ENDS_WITH:
-      return eventValue?.endsWith(filter.value);
+      return typeof eventValue === "string" && eventValue.endsWith(filterValue);
 
     case FilterOperator.GREATER_THAN:
       return eventValue > coercedFilterValue;
@@ -181,4 +200,16 @@ function matchFilter(event: object, filter: EventFilter): boolean {
   }
 
   return false;
+}
+
+function contains(eventValue: any, filterValue: any): boolean {
+  return (
+    (typeof eventValue === "string" || Array.isArray(eventValue)) &&
+    eventValue.includes(filterValue)
+  );
+}
+
+// Zero counts as empty, same as the server-side mapper
+function isEmpty(value: unknown): boolean {
+  return value === undefined || value === null || value === "" || value === 0;
 }
