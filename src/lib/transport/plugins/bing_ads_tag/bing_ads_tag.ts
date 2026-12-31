@@ -39,7 +39,8 @@ export class BingAdsTag implements Plugin {
       deps.sync.field_mappings
     );
     this.eventMapper = deps.eventMapperFactory.newEventMapper(
-      deps.sync.event_mappings
+      deps.sync.event_mappings,
+      deps.sync.record_filters,
     );
     this.settings = {};
     this.logger = deps.logger;

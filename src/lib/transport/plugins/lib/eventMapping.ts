@@ -4,6 +4,7 @@ import {
   EventMapping,
   FilterOperator,
   PixelEventMapping,
+  RecordFilter,
   TrackingEventType,
 } from "../plugin";
 import {
@@ -14,9 +15,14 @@ import {
 } from "../../../domain/event";
 import { getValue } from "./value";
 import { coerceToType } from "../../../lib/utils";
+import { compareValue } from "./compare";
+import { matchRecordFilter, RecordFilters } from "./recordFilter";
 
 export interface EventMapperFactory {
-  newEventMapper(eventMappings: EventMapping[]): EventMapper;
+  newEventMapper(
+    eventMappings: EventMapping[],
+    recordFilters?: RecordFilter[],
+  ): EventMapper;
 }
 
 export interface EventMapper {
@@ -24,21 +30,26 @@ export interface EventMapper {
 }
 
 export class EventMapperFactoryImpl implements EventMapperFactory {
-  public newEventMapper(eventMappings: EventMapping[]): EventMapper {
-    return new EventMapperImpl(eventMappings);
+  public newEventMapper(
+    eventMappings: EventMapping[],
+    recordFilters?: RecordFilter[],
+  ): EventMapper {
+    return new EventMapperImpl(eventMappings, recordFilters);
   }
 }
 
 export class EventMapperImpl implements EventMapper {
   private readonly eventMappings: EventMapping[];
+  private readonly recordFilters: RecordFilters;
   private readonly pageEventsMapping: Record<string, PixelEventMapping[]> = {};
   private readonly trackEventsMapping: Record<string, PixelEventMapping[]> = {};
   private readonly groupEventsMapping: Record<string, PixelEventMapping[]> = {};
   private readonly identifyEventsMapping: Record<string, PixelEventMapping[]> =
     {};
 
-  constructor(eventMappings: EventMapping[]) {
+  constructor(eventMappings: EventMapping[], recordFilters?: RecordFilter[]) {
     this.eventMappings = eventMappings;
+    this.recordFilters = new RecordFilters(recordFilters);
     this.init();
   }
 
@@ -70,9 +81,17 @@ export class EventMapperImpl implements EventMapper {
       return [];
     }
 
+    // the "Any record" filter gates every event
+    if (!matchRecordFilter(event, this.recordFilters.anyRecord())) {
+      return [];
+    }
+
     const mappedEvents: MappedEvent[] = [];
     for (const mapping of eventMappings) {
-      if (matchFilters(event, mapping.filters)) {
+      if (
+        matchFilters(event, mapping.filters) &&
+        matchRecordFilter(event, mapping.recordFilter)
+      ) {
         mappedEvents.push({
           pixelEventName: mapping.pixelEventName,
         });
@@ -91,6 +110,11 @@ export class EventMapperImpl implements EventMapper {
       const pixelMapping: PixelEventMapping = {
         pixelEventName: mapping.destination_event_key,
         filters: mapping.filters,
+        recordFilter: this.recordFilters.forEvent(
+          mapping.event_type,
+          mapping.event_name,
+          mapping.destination_event_key,
+        ),
       };
 
       switch (mapping.event_type) {
@@ -150,6 +174,18 @@ function matchFilter(event: object, filter: EventFilter): boolean {
 
     case FilterOperator.NOT_EMPTY:
       return !isEmpty(eventValue);
+
+    // These check the whole list of values at once
+    case FilterOperator.IN:
+    case FilterOperator.NOT_IN:
+    case FilterOperator.EXISTS:
+    case FilterOperator.NOT_EXISTS:
+      return compareValue(
+        eventValue,
+        eventValue !== undefined,
+        filter.value,
+        filter.operator,
+      );
   }
 
   // A filter with multiple values matches if any of them does, same as the server-side mapper

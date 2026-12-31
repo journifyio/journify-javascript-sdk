@@ -130,7 +130,8 @@ export class SnapchatPixel implements Plugin {
 
   private init(sync: Sync) {
     this.eventMapper = this.eventMapperFactory.newEventMapper(
-      sync.event_mappings
+      sync.event_mappings,
+      sync.record_filters,
     );
     this.fieldsMapper = this.fieldMapperFactory.newFieldMapper(
       sync.field_mappings

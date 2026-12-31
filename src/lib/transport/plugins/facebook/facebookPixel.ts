@@ -77,7 +77,8 @@ export class FacebookPixel implements Plugin {
     );
     this.testingMode = deps.testingWriteKey;
     this.eventMapper = deps.eventMapperFactory.newEventMapper(
-      deps.sync.event_mappings
+      deps.sync.event_mappings,
+      deps.sync.record_filters,
     );
     this.logger = deps.logger;
     this.init(deps.sync);
