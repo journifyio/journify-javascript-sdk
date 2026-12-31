@@ -23,7 +23,7 @@
   ],
   "scripts": {
     "build": "npm-run-all setup clean update-version && tsc && tsc --target es6 --outDir dist/lib/es6 && webpack",
-    "setup": "shx cp scripts/githooks/* .git/hooks/ && shx chmod +x .git/hooks/*",
+    "setup": "shx cp scripts/githooks/* \"$(git rev-parse --git-path hooks)\" && shx chmod +x \"$(git rev-parse --git-path hooks)\"/*",
     "clean": "shx rm -rf dist",
     "test": "jest",
     "lint": "eslint . --ext .ts --max-warnings=0",
