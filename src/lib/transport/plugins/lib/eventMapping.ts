@@ -15,6 +15,7 @@ import {
 } from "../../../domain/event";
 import { getValue } from "./value";
 import { coerceToType } from "../../../lib/utils";
+import { compareValue } from "./compare";
 import { matchRecordFilter, RecordFilters } from "./recordFilter";
 
 export interface EventMapperFactory {
@@ -173,6 +174,18 @@ function matchFilter(event: object, filter: EventFilter): boolean {
 
     case FilterOperator.NOT_EMPTY:
       return !isEmpty(eventValue);
+
+    // These check the whole list of values at once
+    case FilterOperator.IN:
+    case FilterOperator.NOT_IN:
+    case FilterOperator.EXISTS:
+    case FilterOperator.NOT_EXISTS:
+      return compareValue(
+        eventValue,
+        eventValue !== undefined,
+        filter.value,
+        filter.operator,
+      );
   }
 
   // A filter with multiple values matches if any of them does, same as the server-side mapper

@@ -993,6 +993,50 @@ describe("EventMapper record filters", () => {
             ],
             expected: ["Lead"],
         },
+        {
+            name: "not in condition repeated in the mapping filters passes",
+            event: {type: JournifyEventType.TRACK, event: "purchase", context: {device: {type: "android"}}},
+            eventMappings: [
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Purchase", filters: [{field: "context.device.type", operator: FilterOperator.NOT_IN, value: ["ios", "iOS"]}], enabled: true},
+            ],
+            recordFilters: [
+                {scope: RecordFilterScope.ANY, match_any: false, conditions: [{field: "context.device.type", operator: FilterOperator.NOT_IN, value: ["ios", "iOS"]}]},
+            ],
+            expected: ["Purchase"],
+        },
+        {
+            name: "not in condition repeated in the mapping filters blocks",
+            event: {type: JournifyEventType.TRACK, event: "purchase", context: {device: {type: "ios"}}},
+            eventMappings: [
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Purchase", filters: [{field: "context.device.type", operator: FilterOperator.NOT_IN, value: ["ios", "iOS"]}], enabled: true},
+            ],
+            recordFilters: [
+                {scope: RecordFilterScope.ANY, match_any: false, conditions: [{field: "context.device.type", operator: FilterOperator.NOT_IN, value: ["ios", "iOS"]}]},
+            ],
+            expected: [],
+        },
+        {
+            name: "exists condition repeated in the mapping filters passes",
+            event: {type: JournifyEventType.TRACK, event: "purchase", context: {device: {type: "ios"}}},
+            eventMappings: [
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Purchase", filters: [{field: "context.device.type", operator: FilterOperator.EXISTS, value: null}], enabled: true},
+            ],
+            recordFilters: [
+                {scope: RecordFilterScope.ANY, match_any: false, conditions: [{field: "context.device.type", operator: FilterOperator.EXISTS, value: null}]},
+            ],
+            expected: ["Purchase"],
+        },
+        {
+            name: "is not empty condition repeated in the mapping filters passes",
+            event: {type: JournifyEventType.TRACK, event: "purchase", context: {device: {type: "ios"}}},
+            eventMappings: [
+                {event_type: TrackingEventType.TRACK_EVENT, event_name: "purchase", destination_event_key: "Purchase", filters: [{field: "context.device.type", operator: FilterOperator.NOT_EMPTY, value: null}], enabled: true},
+            ],
+            recordFilters: [
+                {scope: RecordFilterScope.ANY, match_any: false, conditions: [{field: "context.device.type", operator: FilterOperator.NOT_EMPTY, value: null}]},
+            ],
+            expected: ["Purchase"],
+        },
     ];
 
     it.each(cases)("$name", ({event, eventMappings, recordFilters, expected}) => {
